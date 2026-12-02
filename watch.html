@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>A.L.I.C.E. player</title>
+<!--
+  A.L.I.C.E.'s YouTube player, for watching together in a voice channel.
+  YouTube won't play inside the app's own window (its pages aren't on a web address, so YouTube answers
+  "Error 153"), so the app shows this page instead and steers the player through it. It only takes orders
+  from the app's window, only plays YouTube video ids, and keeps nothing.
+  Source: the alr-chat repo, pages/watch.html.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #player, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+(function () {
+  // the app's window: tauri://localhost on the Mac, http(s)://tauri.localhost on Windows
+  var APP = ['tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost'];
+  var ID = /^[A-Za-z0-9_-]{11}$/;
+  var app = null;            // the app's origin, once it has spoken
+  var player = null, ready = false, queue = [], vid = null;
+
+  function tell(msg) {
+    msg.alice = 1;
+    if (app) parent.postMessage(msg, app);
+    else APP.forEach(function (o) { try { parent.postMessage(msg, o); } catch (e) {} });
+  }
+  function num(x, lo, hi) { x = Number(x); return isFinite(x) ? Math.max(lo, Math.min(hi, x)) : null; }
+
+  function run(m) {
+    if (!ready) { queue.push(m); return; }
+    if (m.cmd === 'load' && ID.test(m.id)) {
+      var t = num(m.t, 0, 1e6) || 0;
+      vid = m.id;
+      if (m.play) player.loadVideoById({ videoId: m.id, startSeconds: t });
+      else player.cueVideoById({ videoId: m.id, startSeconds: t });
+    }
+    else if (m.cmd === 'play') player.playVideo();
+    else if (m.cmd === 'pause') player.pauseVideo();
+    else if (m.cmd === 'seek') { var s = num(m.t, 0, 1e6); if (s != null) player.seekTo(s, true); }
+    else if (m.cmd === 'volume') { var v = num(m.v, 0, 100); if (v != null) { player.setVolume(v); if (v > 0) player.unMute(); else player.mute(); } }
+  }
+
+  window.addEventListener('message', function (e) {
+    if (e.source !== parent || APP.indexOf(e.origin) < 0) return;
+    var m = e.data;
+    if (!m || typeof m !== 'object' || m.alice !== 1 || typeof m.cmd !== 'string') return;
+    app = e.origin;
+    run(m);
+  });
+
+  // what the app shows: the state, where the video is, how long it is and its title, twice a second
+  setInterval(function () {
+    if (!ready || !vid) return;
+    var d = player.getVideoData ? player.getVideoData() : {};
+    tell({ ev: 'tick', id: vid, state: player.getPlayerState(), t: player.getCurrentTime() || 0,
+      dur: player.getDuration() || 0, title: (d && d.title) || '', muted: player.isMuted() });
+  }, 500);
+
+  window.onYouTubeIframeAPIReady = function () {
+    player = new YT.Player('player', {
+      host: 'https://www.youtube-nocookie.com',
+      playerVars: { controls: 0, disablekb: 1, fs: 0, rel: 0, iv_load_policy: 3, playsinline: 1, modestbranding: 1, origin: location.origin },
+      events: {
+        onReady: function () { ready = true; tell({ ev: 'ready' }); queue.splice(0).forEach(run); },
+        onStateChange: function (e) { tell({ ev: 'state', state: e.data }); },
+        onError: function (e) { tell({ ev: 'error', code: e.data }); },
+      },
+    });
+  };
+  tell({ ev: 'hello' });
+  var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>
